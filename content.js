@@ -4,14 +4,27 @@
   }
 
   const POLL_INTERVAL_MS = 1500;
-  const STORE_MAX_TRIES = 20;
-  const PURCHASE_MAX_TRIES = 25;
+  const STORE_MAX_TRIES = 25;
+  const PURCHASE_MAX_TRIES = 30;
   const ACTIVE_CLAIM_WINDOW_MS = 2 * 60 * 1000;
+  const CHECKOUT_BUTTON_LABELS = ["Place Order", "Add to Library"];
+  const CURRENCY_PART =
+    "(?:(?:us|ca|au|nz|hk|s|nt|r)\\s*\\$|[$€£¥₹₩₺₽₱₫฿]|usd|eur|gbp|inr|jpy|cad|aud|nzd|hkd|sgd|brl|chf|krw|rub|try|php|vnd|thb|rm|kr|zł)";
 
-  const ZERO_PRICE_TOKEN_RE =
-    /(?:^|[\s:(\[])(?:free|[$€£¥₹]\s*0(?:[.,]0{1,2})?|0(?:[.,]0{1,2})?\s*(?:[$€£¥₹]|usd|eur|gbp|inr|jpy))(?:$|[\s.,)\]])/i;
-  const NON_ZERO_PRICE_RE =
-    /(?:[$€£¥₹]\s*(?:0*[1-9]\d*(?:[.,]\d{1,2})?|0+[.,](?:0[1-9]|[1-9]\d?))|(?:0*[1-9]\d*(?:[.,]\d{1,2})?|0+[.,](?:0[1-9]|[1-9]\d?))\s*(?:[$€£¥₹]|usd|eur|gbp|inr|jpy))/i;
+  const ZERO_PRICE_TOKEN_RE = new RegExp(
+    `(?:^|[\\s:(\\[])(?:free|${CURRENCY_PART}\\s*0(?:[.,]0{1,2})?|0(?:[.,]0{1,2})?\\s*${CURRENCY_PART})(?:$|[\\s.,)\\]])`,
+    "i"
+  );
+  const NON_ZERO_PRICE_RE = new RegExp(
+    `(?:${CURRENCY_PART}\\s*(?:0*[1-9][\\d,]*(?:[.,]\\d{1,2})?|0+[.,](?:0[1-9]|[1-9]\\d?))|(?:0*[1-9][\\d,]*(?:[.,]\\d{1,2})?|0+[.,](?:0[1-9]|[1-9]\\d?))\\s*${CURRENCY_PART})`,
+    "i"
+  );
+  const ANY_PRICE_TOKEN_RE = new RegExp(
+    `(?:${ZERO_PRICE_TOKEN_RE.source}|${NON_ZERO_PRICE_RE.source})`,
+    "i"
+  );
+  const ORDER_CONFIRM_RE =
+    /\b(thank you|thanks for your order|order complete|added to (?:your )?library)\b/i;
 
   function sleep(ms) {
     return new Promise((resolve) => setTimeout(resolve, ms));
@@ -42,18 +55,27 @@
     return true;
   }
 
-  function findClickableByExactText(targetText) {
-    const lowerTarget = targetText.toLowerCase();
-    const candidates = document.querySelectorAll(
-      'button, [role="button"], a[role="button"], [data-testid*="purchase"], [data-testid*="cta"]'
-    );
-    for (const el of candidates) {
-      if (!isVisible(el)) continue;
-      if (normalizeText(el.textContent).toLowerCase() === lowerTarget) {
-        return el;
+  function findClickableByExactTexts(targetTexts, root = document) {
+    const targets = new Set(targetTexts.map((t) => t.toLowerCase()));
+    const selectorGroups = [
+      'button, [role="button"], a[role="button"]',
+      '[data-testid*="purchase"], [data-testid*="cta"]',
+    ];
+    for (const selector of selectorGroups) {
+      const candidates = root.querySelectorAll(selector);
+      for (const el of candidates) {
+        if (!isVisible(el)) continue;
+        const text = normalizeText(el.innerText || el.textContent).toLowerCase();
+        if (targets.has(text)) {
+          return { el, label: normalizeText(el.innerText || el.textContent) };
+        }
       }
     }
     return null;
+  }
+
+  function findClickableByExactText(targetText, root = document) {
+    return findClickableByExactTexts([targetText], root)?.el || null;
   }
 
   function hasExactVisibleLabel(targetTexts) {
@@ -103,7 +125,7 @@
     return null;
   }
 
-  function isZeroOrFreeTotalConfirmed() {
+  function isZeroOrFreeTotalConfirmed(root = document) {
     // 1. Prefer explicit total rows inside order summary / purchase containers.
     const summarySelectors = [
       '[class*="order-summary" i]',
@@ -112,7 +134,7 @@
       '[data-testid*="summary" i]',
       '[data-testid*="total" i]',
     ];
-    const containers = document.querySelectorAll(summarySelectors.join(", "));
+    const containers = root.querySelectorAll(summarySelectors.join(", "));
     const candidateTexts = [];
 
     for (const container of containers) {
@@ -122,16 +144,22 @@
         .map(normalizeText)
         .filter(Boolean);
       for (let i = 0; i < lines.length; i += 1) {
-        if (/\b(total|you pay|order total)\b/i.test(lines[i])) {
-          const combined = [lines[i], lines[i + 1] || ""].join(" ");
-          candidateTexts.push(combined);
+        if (
+          /\b(total|you pay|order total)\b/i.test(lines[i]) &&
+          !/\bsubtotal\b/i.test(lines[i])
+        ) {
+          // Only pull in the next line when the total line itself has no price token.
+          const candidate = ANY_PRICE_TOKEN_RE.test(lines[i])
+            ? lines[i]
+            : [lines[i], lines[i + 1] || ""].join(" ").trim();
+          candidateTexts.push(candidate);
         }
       }
     }
 
     // 2. Fallback: scan visible elements whose text directly mentions "Total" / "You Pay".
     if (candidateTexts.length === 0) {
-      const blocks = document.querySelectorAll("div, p, li, tr, dl, section");
+      const blocks = root.querySelectorAll("div, p, li, tr, dl, section");
       for (const el of blocks) {
         if (!isVisible(el)) continue;
         const text = normalizeText(el.innerText || "");
@@ -139,7 +167,7 @@
           text.length > 0 &&
           text.length <= 80 &&
           /\b(total|you pay|order total)\b/i.test(text) &&
-          !/subtotal/i.test(text)
+          !/\bsubtotal\b/i.test(text)
         ) {
           candidateTexts.push(text);
         }
@@ -147,7 +175,11 @@
     }
 
     if (candidateTexts.length === 0) {
-      return { ok: false, reason: "No explicit Total / You Pay row found." };
+      return {
+        ok: false,
+        hardBlock: false,
+        reason: "No explicit Total / You Pay row found.",
+      };
     }
 
     // Check from the most specific / final matching total row.
@@ -156,6 +188,7 @@
       if (NON_ZERO_PRICE_RE.test(text)) {
         return {
           ok: false,
+          hardBlock: true,
           reason: `Non-zero amount detected in total row: "${text}"`,
         };
       }
@@ -166,6 +199,7 @@
 
     return {
       ok: false,
+      hardBlock: false,
       reason: `Total row did not confirm zero/free: ${candidateTexts.join(" | ")}`,
     };
   }
@@ -194,6 +228,8 @@
 
     let getClicked = false;
     let ageGateClicked = false;
+    let inlineCheckoutClicked = false;
+    let lastInlineGuardReason = "";
 
     for (let attempt = 1; attempt <= STORE_MAX_TRIES; attempt += 1) {
       const blocker = detectCaptchaOrLogin();
@@ -239,22 +275,77 @@
           getClicked = true;
           getBtn.click();
           console.log(
-            "[Epic Auto-Claimer] Waiting for checkout iframe (/purchase)..."
+            "[Epic Auto-Claimer] Waiting for checkout iframe (/purchase) or inline checkout..."
           );
+        }
+      } else {
+        const bodyText = normalizeText(document.body?.innerText || "");
+        if (inlineCheckoutClicked && ORDER_CONFIRM_RE.test(bodyText)) {
+          console.log(
+            `[Epic Auto-Claimer] Inline order confirmation detected (try ${attempt}).`
+          );
+          await sendGameDone(autoClaimId);
+          return;
+        }
+
+        const inlineRoot = document.querySelector("#webPurchaseContainer");
+        if (inlineRoot && !inlineCheckoutClicked) {
+          const checkoutMatch = findClickableByExactTexts(
+            CHECKOUT_BUTTON_LABELS,
+            inlineRoot
+          );
+          if (checkoutMatch && isEnabledButton(checkoutMatch.el)) {
+            const check = isZeroOrFreeTotalConfirmed(inlineRoot);
+            if (!check.ok) {
+              if (check.hardBlock) {
+                console.error(
+                  `[Epic Auto-Claimer] SAFETY GUARD BLOCKED "${checkoutMatch.label}": ${check.reason}`
+                );
+                return;
+              }
+              if (check.reason !== lastInlineGuardReason) {
+                lastInlineGuardReason = check.reason;
+                console.warn(
+                  `[Epic Auto-Claimer] Waiting for zero/free total before clicking "${checkoutMatch.label}": ${check.reason}`
+                );
+              }
+            } else {
+              console.log(
+                `[Epic Auto-Claimer] Zero/free total confirmed inline (${check.matched}). Clicking "${checkoutMatch.label}" (try ${attempt}).`
+              );
+              inlineCheckoutClicked = true;
+              checkoutMatch.el.click();
+            }
+          }
         }
       }
 
       await sleep(POLL_INTERVAL_MS);
     }
 
+    const purchaseIframe = document.querySelector("#webPurchaseContainer iframe");
+    if (purchaseIframe?.src) {
+      try {
+        const iframeUrl = new URL(purchaseIframe.src);
+        console.log(
+          `[Epic Auto-Claimer] Store page polling finished (getClicked=${getClicked}, inlineCheckoutClicked=${inlineCheckoutClicked}, iframe=${iframeUrl.origin}${iframeUrl.pathname}).`
+        );
+        return;
+      } catch {
+        // Fall through to default log if src is non-URL.
+      }
+    }
     console.log(
-      `[Epic Auto-Claimer] Store page polling finished (getClicked=${getClicked}).`
+      `[Epic Auto-Claimer] Store page polling finished (getClicked=${getClicked}, inlineCheckoutClicked=${inlineCheckoutClicked}).`
     );
   }
 
   async function runPurchaseFlow(autoClaimId) {
-    console.log("[Epic Auto-Claimer] Checkout (/purchase) flow started.");
-    let placeOrderClicked = false;
+    console.log(
+      `[Epic Auto-Claimer] Checkout flow started at ${location.origin}${location.pathname}.`
+    );
+    let submitClicked = false;
+    let lastGuardReason = "";
 
     for (let attempt = 1; attempt <= PURCHASE_MAX_TRIES; attempt += 1) {
       const blocker = detectCaptchaOrLogin();
@@ -266,7 +357,10 @@
       }
 
       const bodyText = normalizeText(document.body?.innerText || "");
-      if (/\b(thank you|order complete)\b/i.test(bodyText)) {
+      if (
+        ORDER_CONFIRM_RE.test(bodyText) ||
+        (submitClicked && /\b(in library|owned)\b/i.test(bodyText))
+      ) {
         console.log(
           `[Epic Auto-Claimer] Order confirmation detected (try ${attempt}).`
         );
@@ -274,21 +368,30 @@
         return;
       }
 
-      if (!placeOrderClicked) {
-        const placeOrderBtn = findClickableByExactText("Place Order");
-        if (placeOrderBtn && isEnabledButton(placeOrderBtn)) {
+      if (!submitClicked) {
+        const submitMatch = findClickableByExactTexts(CHECKOUT_BUTTON_LABELS);
+        if (submitMatch && isEnabledButton(submitMatch.el)) {
           const check = isZeroOrFreeTotalConfirmed();
           if (!check.ok) {
-            console.error(
-              `[Epic Auto-Claimer] SAFETY GUARD BLOCKED "Place Order": ${check.reason}`
+            if (check.hardBlock) {
+              console.error(
+                `[Epic Auto-Claimer] SAFETY GUARD BLOCKED "${submitMatch.label}": ${check.reason}`
+              );
+              return;
+            }
+            if (check.reason !== lastGuardReason) {
+              lastGuardReason = check.reason;
+              console.warn(
+                `[Epic Auto-Claimer] Waiting for zero/free total before clicking "${submitMatch.label}": ${check.reason}`
+              );
+            }
+          } else {
+            console.log(
+              `[Epic Auto-Claimer] Zero/free total confirmed (${check.matched}). Clicking "${submitMatch.label}" (try ${attempt}).`
             );
-            return;
+            submitClicked = true;
+            submitMatch.el.click();
           }
-          console.log(
-            `[Epic Auto-Claimer] Zero/free total confirmed (${check.matched}). Clicking "Place Order" (try ${attempt}).`
-          );
-          placeOrderClicked = true;
-          placeOrderBtn.click();
         }
       }
 
@@ -296,14 +399,14 @@
     }
 
     console.warn(
-      `[Epic Auto-Claimer] Checkout polling timed out (placeOrderClicked=${placeOrderClicked}).`
+      `[Epic Auto-Claimer] Checkout polling timed out (submitClicked=${submitClicked}).`
     );
   }
 
   async function main() {
     const url = new URL(location.href);
     const autoClaimId = url.searchParams.get("autoClaimId");
-    const isPurchasePage = url.pathname.includes("/purchase");
+    const isPurchasePage = /\/(purchase|checkout)\b/i.test(url.pathname);
     const isStorePage = /\/p\//.test(url.pathname) && !isPurchasePage;
 
     const { activeClaimUntil = 0 } = await chrome.storage.local.get(

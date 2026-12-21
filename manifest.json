@@ -29,7 +29,10 @@
       "matches": [
         "https://store.epicgames.com/p/*",
         "https://store.epicgames.com/*/p/*",
-        "https://store.epicgames.com/purchase*"
+        "https://store.epicgames.com/purchase*",
+        "https://store.epicgames.com/*/purchase*",
+        "https://store.epicgames.com/checkout*",
+        "https://store.epicgames.com/*/checkout*"
       ],
       "js": [
         "content.js"

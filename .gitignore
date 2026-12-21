@@ -1,0 +1,26 @@
+# OS files
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Logs & temporary files
+*.log
+*.tmp
+*.swp
+*.swo
+test-logs/
+
+# Editor & IDE folders
+.vscode/
+.idea/
+*.sublime-*
+
+# Browser profiles & secrets
+*.pem
+*.crx
+*.zip
+chrome-profile/
+brave-profile/
+user-data/
+.env
+.env.*

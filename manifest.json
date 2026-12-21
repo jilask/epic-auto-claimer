@@ -1,0 +1,35 @@
+{
+  "manifest_version": 3,
+  "name": "Epic Games Freebie Auto-Claimer",
+  "version": "1.0.0",
+  "description": "Automatically claims weekly and daily free games from the Epic Games Store using your existing logged-in browser session.",
+  "permissions": [
+    "alarms",
+    "storage",
+    "tabs"
+  ],
+  "host_permissions": [
+    "https://store-site-backend-static.ak.epicgames.com/*",
+    "https://store.epicgames.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "Check & Claim Epic Free Games"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://store.epicgames.com/p/*",
+        "https://store.epicgames.com/*/p/*",
+        "https://store.epicgames.com/purchase*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "all_frames": true,
+      "run_at": "document_idle"
+    }
+  ]
+}

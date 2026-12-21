@@ -9,8 +9,12 @@
   const ACTIVE_CLAIM_WINDOW_MS = 2 * 60 * 1000;
   const CHECKOUT_BUTTON_LABELS = ["Place Order", "Add to Library"];
   const CURRENCY_PART =
-    "(?:(?:us|ca|au|nz|hk|s|nt|r)\\s*\\$|[$€£¥₹₩₺₽₱₫฿]|usd|eur|gbp|inr|jpy|cad|aud|nzd|hkd|sgd|brl|chf|krw|rub|try|php|vnd|thb|rm|kr|zł)";
+    "(?:(?:us|ca|au|nz|hk|s|nt|r)\\s*\\$|[$€£¥₹₩₺₽₱₫฿]|\\b(?:usd|eur|gbp|inr|jpy|cad|aud|nzd|hkd|sgd|brl|chf|krw|rub|try|php|vnd|thb|rm|kr)\\b|zł)";
 
+  const ZERO_PRICE_ONLY_RE = new RegExp(
+    `^(?:free|${CURRENCY_PART}\\s*0(?:[.,]0{1,2})?|0(?:[.,]0{1,2})?\\s*${CURRENCY_PART})$`,
+    "i"
+  );
   const ZERO_PRICE_TOKEN_RE = new RegExp(
     `(?:^|[\\s:(\\[])(?:free|${CURRENCY_PART}\\s*0(?:[.,]0{1,2})?|0(?:[.,]0{1,2})?\\s*${CURRENCY_PART})(?:$|[\\s.,)\\]])`,
     "i"
@@ -23,8 +27,9 @@
     `(?:${ZERO_PRICE_TOKEN_RE.source}|${NON_ZERO_PRICE_RE.source})`,
     "i"
   );
+  const FREE_CHECKOUT_PHRASE_RE = /\bthis is free\b/i;
   const ORDER_CONFIRM_RE =
-    /\b(thank you|thanks for your order|order complete|added to (?:your )?library)\b/i;
+    /\b(thank you|thanks for your order|order complete|added to (?:your )?library|now in your library|you now own)\b/i;
 
   function sleep(ms) {
     return new Promise((resolve) => setTimeout(resolve, ms));
@@ -125,7 +130,10 @@
     return null;
   }
 
-  function isZeroOrFreeTotalConfirmed(root = document) {
+  function isZeroOrFreeTotalConfirmed(
+    root = document,
+    { allowStreamlinedFree = false } = {}
+  ) {
     // 1. Prefer explicit total rows inside order summary / purchase containers.
     const summarySelectors = [
       '[class*="order-summary" i]',
@@ -174,7 +182,35 @@
       }
     }
 
-    if (candidateTexts.length === 0) {
+    if (candidateTexts.length > 0) {
+      // Check from the most specific / final matching total row.
+      for (let i = candidateTexts.length - 1; i >= 0; i -= 1) {
+        const text = candidateTexts[i];
+        if (NON_ZERO_PRICE_RE.test(text)) {
+          return {
+            ok: false,
+            hardBlock: true,
+            reason: `Non-zero amount detected in total row: "${text}"`,
+          };
+        }
+        if (ZERO_PRICE_TOKEN_RE.test(text)) {
+          return { ok: true, matched: text };
+        }
+      }
+
+      return {
+        ok: false,
+        hardBlock: false,
+        reason: `Total row did not confirm zero/free: ${candidateTexts.join(" | ")}`,
+      };
+    }
+
+    // 3. Streamlined free checkout (e.g. Epic /checkout "Add to library" screen):
+    //    No "Total" / "You Pay" row exists; require zero non-zero prices anywhere
+    //    in the checkout scope plus an explicit free/zero-price indicator.
+    const scopeEl = root === document ? document.body : root;
+    const scopeText = normalizeText(scopeEl?.innerText || "");
+    if (!scopeText) {
       return {
         ok: false,
         hardBlock: false,
@@ -182,25 +218,41 @@
       };
     }
 
-    // Check from the most specific / final matching total row.
-    for (let i = candidateTexts.length - 1; i >= 0; i -= 1) {
-      const text = candidateTexts[i];
-      if (NON_ZERO_PRICE_RE.test(text)) {
-        return {
-          ok: false,
-          hardBlock: true,
-          reason: `Non-zero amount detected in total row: "${text}"`,
-        };
-      }
-      if (ZERO_PRICE_TOKEN_RE.test(text)) {
-        return { ok: true, matched: text };
+    if (NON_ZERO_PRICE_RE.test(scopeText)) {
+      const nonZeroMatch = scopeText.match(NON_ZERO_PRICE_RE)?.[0] || "unknown";
+      return {
+        ok: false,
+        hardBlock: true,
+        reason: `No Total row found and non-zero amount detected: "${nonZeroMatch}"`,
+      };
+    }
+
+    const zeroMatch = scopeText.match(ZERO_PRICE_TOKEN_RE)?.[0]?.trim() || "";
+    if (FREE_CHECKOUT_PHRASE_RE.test(scopeText) && zeroMatch) {
+      return {
+        ok: true,
+        matched: `streamlined free checkout ("This is free", "${zeroMatch}")`,
+      };
+    }
+
+    if (allowStreamlinedFree) {
+      const els = root.querySelectorAll("span, div, p, strong, h1, h2, h3, h4");
+      for (const el of els) {
+        if (el.children.length > 0 || !isVisible(el)) continue;
+        const text = normalizeText(el.innerText || "");
+        if (ZERO_PRICE_ONLY_RE.test(text)) {
+          return {
+            ok: true,
+            matched: `streamlined free checkout ("${text}", no non-zero amount)`,
+          };
+        }
       }
     }
 
     return {
       ok: false,
       hardBlock: false,
-      reason: `Total row did not confirm zero/free: ${candidateTexts.join(" | ")}`,
+      reason: "No explicit Total / You Pay row found.",
     };
   }
 
@@ -295,7 +347,11 @@
             inlineRoot
           );
           if (checkoutMatch && isEnabledButton(checkoutMatch.el)) {
-            const check = isZeroOrFreeTotalConfirmed(inlineRoot);
+            const allowStreamlinedFree =
+              checkoutMatch.label.toLowerCase() === "add to library";
+            const check = isZeroOrFreeTotalConfirmed(inlineRoot, {
+              allowStreamlinedFree,
+            });
             if (!check.ok) {
               if (check.hardBlock) {
                 console.error(
@@ -371,7 +427,11 @@
       if (!submitClicked) {
         const submitMatch = findClickableByExactTexts(CHECKOUT_BUTTON_LABELS);
         if (submitMatch && isEnabledButton(submitMatch.el)) {
-          const check = isZeroOrFreeTotalConfirmed();
+          const allowStreamlinedFree =
+            submitMatch.label.toLowerCase() === "add to library";
+          const check = isZeroOrFreeTotalConfirmed(document, {
+            allowStreamlinedFree,
+          });
           if (!check.ok) {
             if (check.hardBlock) {
               console.error(

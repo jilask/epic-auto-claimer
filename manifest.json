@@ -4,6 +4,9 @@
   "version": "1.0.0",
   "description": "Automatically claims weekly and daily free games from the Epic Games Store using your existing logged-in browser session.",
   "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
     "128": "icons/icon128.png"
   },
   "permissions": [
@@ -21,7 +24,9 @@
   "action": {
     "default_title": "Check & Claim Epic Free Games",
     "default_icon": {
-      "128": "icons/icon128.png"
+      "16": "icons/icon16.png",
+      "24": "icons/icon24.png",
+      "32": "icons/icon32.png"
     }
   },
   "content_scripts": [

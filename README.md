@@ -115,4 +115,4 @@ Vector sources live in `icons/icon.svg` (`128×128`) and `icons/icon-toolbar.svg
 
 Released under the [MIT License](LICENSE).
 
-This project is an independent open-source utility and is not affiliated with, endorsed by, or sponsored by Epic Games, Inc.
+This project is an independent open-source utility and is not affiliated with, endorsed by, or sponsored by Epic Games, Inc. Use at your own discretion; automated interaction with the store may conflict with Epic Games' Terms of Service.

@@ -1,0 +1,71 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main, dev]
+  push:
+    branches: [main, dev]
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Validate extension
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Validate manifest.json
+        run: python3 -m json.tool manifest.json > /dev/null
+
+      - name: Syntax-check extension scripts
+        run: |
+          node --check background.js
+          node --check content.js
+
+      - name: Verify manifest icon files exist
+        run: |
+          python3 - << 'EOF'
+          import json, os, sys
+          with open("manifest.json", encoding="utf-8") as f:
+              manifest = json.load(f)
+          paths = set(manifest.get("icons", {}).values())
+          paths.update(manifest.get("action", {}).get("default_icon", {}).values())
+          missing = [p for p in sorted(paths) if not os.path.isfile(p)]
+          if missing:
+              print("Missing icon files:", missing)
+              sys.exit(1)
+          print("Verified icon files:", sorted(paths))
+          EOF
+
+      - name: Verify zero-price guard patterns
+        run: |
+          node - << 'EOF'
+          const fs = require("fs");
+          const src = fs.readFileSync("content.js", "utf8");
+          const m = src.match(/const CURRENCY_PART =[\s\S]*?const ORDER_CONFIRM_RE =[\s\S]*?;/);
+          if (!m) throw new Error("Guard regex block not found");
+          const fn = new Function(`${m[0]}; return { ZERO_PRICE_ONLY_RE, ZERO_PRICE_TOKEN_RE, NON_ZERO_PRICE_RE, FREE_CHECKOUT_PHRASE_RE, ORDER_CONFIRM_RE };`);
+          const r = fn();
+          for (const s of ["Total ₹0.00", "Total $0.00", "Total INR 0.00", "Total Free", "Total €0,00"]) {
+            if (r.NON_ZERO_PRICE_RE.test(s) || !r.ZERO_PRICE_TOKEN_RE.test(s)) {
+              throw new Error(`Expected zero/free match for: ${s}`);
+            }
+          }
+          for (const s of ["Total ₹1,499.00", "Total $0.99", "Total €0,01", "Demonic Mahjong ₹499.00"]) {
+            if (!r.NON_ZERO_PRICE_RE.test(s)) {
+              throw new Error(`Expected non-zero block for: ${s}`);
+            }
+          }
+          if (r.ORDER_CONFIRM_RE.test("This is free. Add it to your library to get started.")) {
+            throw new Error("Pre-click text falsely matched ORDER_CONFIRM_RE");
+          }
+          console.log("Guard checks passed.");
+          EOF
